@@ -184,7 +184,7 @@ function M.new(srv, palette)
     -- Primer cálculo, para que el tema vea datos en su primer draw.
     refresh_results()
 
-    -- ─── Devolver handle al app.lua ──────────────────────────────
+    -- ─── Devolver handle al entry point ──────────────────────────────
     local poll
 
     return {

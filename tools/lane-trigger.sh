@@ -14,8 +14,8 @@ if [ ! -x "$DIR/run" ]; then
     echo "lane-trigger: no se encontro $DIR/run" >&2
     exit 1
 fi
-if ! pgrep -f "apps/$APP.lua|$DIR/app.lua" > /dev/null 2>&1; then
-    nohup "$DIR/run" "$DIR/app.lua" > "/tmp/lane-$APP.log" 2>&1 &
+if ! pgrep -f "apps/$APP.lua|$DIR/lane-launcher.lua" > /dev/null 2>&1; then
+    nohup "$DIR/run" "$DIR/lane-launcher.lua" > "/tmp/lane-$APP.log" 2>&1 &
     sleep 0.6
 fi
 echo toggle > "$TRIGGER"

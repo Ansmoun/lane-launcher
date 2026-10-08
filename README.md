@@ -28,7 +28,7 @@ sudo tools/install.sh
 Arrancar el daemon:
 
 ```sh
-/opt/lane-launcher/run /opt/lane-launcher/app.lua
+/opt/lane-launcher/run /opt/lane-launcher/lane-launcher.lua
 ```
 
 Desde un atajo de teclado, usar el wrapper que lo arranca si no está vivo:
