@@ -144,7 +144,8 @@ function M.build(ctx)
 
     -- ─── Input ───────────────────────────────────────────────────
 
-    local input = W.TextInput.new {
+    local input
+    input = W.TextInput.new {
         text = "",
         font = "DejaVu Sans 14",
         padding_x = 16, padding_y = 10,
@@ -216,7 +217,8 @@ function M.build(ctx)
 
     -- ─── ScrollView ──────────────────────────────────────────────
 
-    local list = W.ScrollView.new {
+    local list
+    list = W.ScrollView.new {
         row_height = ROW_H,
         bg_color = nil,
         min_width = 400,

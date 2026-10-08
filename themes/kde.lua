@@ -168,7 +168,8 @@ function M.build(ctx)
 
     -- ─── Input ───────────────────────────────────────────────────
 
-    local input = W.TextInput.new {
+    local input
+    input = W.TextInput.new {
         text = "",
         font = "DejaVu Sans 13",
         padding_x = 14, padding_y = 8,
@@ -253,7 +254,11 @@ function M.build(ctx)
 
     -- ─── ScrollView ──────────────────────────────────────────────
 
-    local list = W.ScrollView.new {
+    -- Forward declaration: la variable debe existir ANTES de la
+    -- construcción para que el closure de on_click la capture como
+    -- upvalue (si no, es global y vale nil al ejecutarse).
+    local list
+    list = W.ScrollView.new {
         row_height = ROW_H,
         bg_color = nil,
         min_width = 400,
