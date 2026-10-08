@@ -134,7 +134,8 @@ local function read_dock_geo_session()
     if not d then return nil end
     if d.present == false then return nil end
     if not d.x or not d.y or not d.w or not d.h then return nil end
-    return { x = d.x, y = d.y, w = d.w, h = d.h }
+    return { x = d.x, y = d.y, w = d.w, h = d.h,
+             edge = d.edge, monitor = d.monitor }
 end
 
 local function read_dock_geo_file()
@@ -166,10 +167,34 @@ local function resolve_anchor(cfg)
     if anchor == "dock" then
         local g = read_dock_geo()
         if g then
-            local x = g.x + math.floor((g.w - cur_w) / 2)
-            local y = g.y - cur_h - gap
-            if y < 0 then y = 0 end
-            return x, y
+            local edge = g.edge or "bottom"
+            if edge == "bottom" then
+                -- Barra abajo: launcher encima.
+                local x = g.x + math.floor((g.w - cur_w) / 2)
+                local y = g.y - cur_h - gap
+                if y < 0 then y = 0 end
+                return x, y
+            elseif edge == "top" then
+                -- Barra arriba: launcher debajo.
+                local x = g.x + math.floor((g.w - cur_w) / 2)
+                local y = g.y + g.h + gap
+                return x, y
+            elseif edge == "left" then
+                -- Barra a la izquierda: launcher a la derecha,
+                -- centrado vertical.
+                local x = g.x + g.w + gap
+                local y = g.y + math.floor((g.h - cur_h) / 2)
+                if y < 0 then y = 0 end
+                return x, y
+            elseif edge == "right" then
+                -- Barra a la derecha: launcher a la izquierda,
+                -- centrado vertical.
+                local x = g.x - cur_w - gap
+                local y = g.y + math.floor((g.h - cur_h) / 2)
+                if y < 0 then y = 0 end
+                return x, y
+            end
+            -- edge desconocido: caer a monitor-center.
         end
         anchor = "monitor-center"
     end
