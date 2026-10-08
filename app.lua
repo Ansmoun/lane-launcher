@@ -12,24 +12,30 @@
 -- Cada show crea un tab nuevo (estado limpio). Cada hide lo destruye.
 -- El proceso queda vivo entre shows.
 
-local Server = require("lib.server")
-local Window = require("lib.window")
-local theme  = require("lib.theme")
-local cairo  = require("lib.cairo")
-local log    = require("lib.log")
-local xanim  = require("lib.xshape_anim")
-local session = require("lib.session")   -- [SESSION]
+local Server  = require("lib.server")
+local Window  = require("lib.window")
+local theme   = require("lib.theme")
+local cairo   = require("lib.cairo")
+local log     = require("lib.log")
+local xanim   = require("lib.xshape_anim")
+local session = require("lib.session")
+local config  = require("lib.config")
+local screens = require("lib.screens")
+local xcb     = require("lib.xcb")
+local ffi     = require("ffi")
+ffi.cdef[[int usleep(unsigned int usec);]]
 
-local TRIGGER    = "/tmp/lane-launcher.cmd"
+local TRIGGER = "/tmp/lane-launcher.cmd"
+
+-- Defaults. Se reasignan desde config.launcher.size en ensure_window.
 local W_LAUNCHER = 640
 local H_LAUNCHER = 460
+local cur_w, cur_h = W_LAUNCHER, H_LAUNCHER
 
 local srv = Server.new({ exit_on_empty = false })
 local mem = require("lib.mem")
 mem.attach(srv, "launcher")
 
--- [SESSION] Bus de estado compartido con otros satelites LANE.
--- Publica "launcher" (open + geometria); consume "dock".
 local sess = session.new(srv, "lane-launcher")
 
 local T = theme.load()
@@ -58,13 +64,8 @@ do
         n_icons, os.time() - t0)
 end
 
-local xcb = require("lib.xcb")
-local ffi = require("ffi")
-ffi.cdef[[int usleep(unsigned int usec);]]
-
 local DOCK_GEO_FILE = "/tmp/lane-dock-geometry"
 local LOCK_FILE     = "/tmp/lane-launcher-open"
-local GAP_FROM_DOCK = 8
 local RADIUS        = 14
 local ANIM_MS       = 260
 
@@ -73,19 +74,56 @@ local tab = nil
 local win_handle = nil
 
 -- Devuelve true solo si el handle esta visible Y la ventana sigue
--- viva. El handle puede quedar en visible=true despues de que el
--- tab destruya la ventana con win:close(). Confiar solo en el
--- handle daba un ciclo en el que el primer mod+d solo reseteaba
--- el handle y el segundo ya mostraba el launcher.
+-- viva.
 local function launcher_is_open()
     if not win_handle then return false end
     if not win or win.destroyed then return false end
     return win_handle:visible()
 end
 
--- [SESSION] Lee geometria del dock. Preferencia: session (canal
--- nuevo). Fallback: /tmp/lane-dock-geometry (retrocompat). El
--- segundo solo se consulta si el primero devuelve nil.
+-- Primario: VGA-1 si existe, si no el primero.
+local function pick_primary_screen()
+    local list = screens.list()
+    for _, s in ipairs(list) do
+        if s.name == "VGA-1" then return s end
+    end
+    return list[1]
+end
+
+-- Resuelve monitor por nombre. Mismos modos que lane-bar.
+local function resolve_monitor(name)
+    name = name or "primary"
+    if name == "primary" then
+        return pick_primary_screen()
+    elseif name == "cursor" then
+        local cx, cy = xcb.query_pointer(srv.conn)
+        if cx then
+            local m = screens.at(cx, cy)
+            if m then return m end
+        end
+        return pick_primary_screen()
+    elseif name == "focused" then
+        local h = io.popen("bspc query -M --names -d 2>/dev/null")
+        if h then
+            local mname = h:read("*l")
+            h:close()
+            if mname and mname ~= "" then
+                for _, s in ipairs(screens.list()) do
+                    if s.name == mname then return s end
+                end
+            end
+        end
+        return pick_primary_screen()
+    else
+        for _, s in ipairs(screens.list()) do
+            if s.name == name then return s end
+        end
+        log.warn("launcher", "monitor desconocido: %s", tostring(name))
+        return pick_primary_screen()
+    end
+end
+
+-- Lee geometria del dock. Session primero, archivo como fallback.
 local function read_dock_geo_session()
     local d = sess:get("dock")
     if not d then return nil end
@@ -102,56 +140,93 @@ local function read_dock_geo_file()
     if not line then return nil end
     local x, y, w, h = line:match("(%d+)%s+(%d+)%s+(%d+)%s+(%d+)")
     if not x then return nil end
-    return { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+    return { x = tonumber(x), y = tonumber(y),
+             w = tonumber(w), h = tonumber(h) }
 end
 
 local function read_dock_geo()
     return read_dock_geo_session() or read_dock_geo_file()
 end
 
-local function compute_position()
-    local g = read_dock_geo()
-    if not g then return nil end
-    local x = g.x + math.floor((g.w - W_LAUNCHER) / 2)
-    local y = g.y - H_LAUNCHER - GAP_FROM_DOCK
-    if y < 0 then y = 0 end
-    return x, y
+-- Resuelve posicion segun cfg.launcher.anchor.
+--   dock           -> encima del dock (default)
+--   monitor-center -> centrado en monitor
+--   monitor-top    -> arriba del monitor, centrado H
+--   cursor         -> sobre el puntero
+--   free           -> cfg.launcher.pos = {x,y} desde monitor
+local function resolve_anchor(cfg)
+    local anchor = cfg.launcher.anchor or "dock"
+    local gap    = cfg.launcher.gap or 8
+
+    if anchor == "dock" then
+        local g = read_dock_geo()
+        if g then
+            local x = g.x + math.floor((g.w - cur_w) / 2)
+            local y = g.y - cur_h - gap
+            if y < 0 then y = 0 end
+            return x, y
+        end
+        anchor = "monitor-center"
+    end
+
+    local mon = resolve_monitor(cfg.launcher.monitor or "primary")
+    if not mon then return nil end
+
+    if anchor == "monitor-center" then
+        return mon.x + math.floor((mon.w - cur_w) / 2),
+               mon.y + math.floor((mon.h - cur_h) / 2)
+    elseif anchor == "monitor-top" then
+        return mon.x + math.floor((mon.w - cur_w) / 2),
+               mon.y + gap
+    elseif anchor == "cursor" then
+        local cx, cy = xcb.query_pointer(srv.conn)
+        if not cx then return nil end
+        local mcur = screens.at(cx, cy) or mon
+        local x = mcur.x + math.floor((mcur.w - cur_w) / 2)
+        local y = cy - cur_h - gap
+        if y < mcur.y then y = mcur.y + gap end
+        return x, y
+    elseif anchor == "free" then
+        local pos = cfg.launcher.pos or { x = 0, y = 0 }
+        return mon.x + (pos.x or 0), mon.y + (pos.y or 0)
+    end
+    return nil
 end
 
--- [SESSION] Publica el estado de apertura. Llamado desde do_show,
--- do_hide y on_close. Idempotente respecto al canal (escribir dos
--- veces el mismo estado solo bump ea _gen una vez mas, y el poll
--- de la barra colapsa multiples bumps en <200ms).
+local function compute_position()
+    return resolve_anchor(config.get())
+end
+
+-- Publica el estado de apertura. Idempotente respecto al canal.
 local function publish_open(is_open, x, y)
     local v = { open = is_open }
     if is_open then
         v.x = x or (win and win.x)
         v.y = y or (win and win.y)
-        v.w = W_LAUNCHER
-        v.h = H_LAUNCHER
+        v.w = cur_w
+        v.h = cur_h
     end
     sess:set("launcher", v)
 end
 
 local function ensure_window()
+    local cfg = config.get()
+    -- Re-resolver tamano desde config (puede haber cambiado).
+    cur_w = (cfg.launcher.size and cfg.launcher.size.w) or W_LAUNCHER
+    cur_h = (cfg.launcher.size and cfg.launcher.size.h) or H_LAUNCHER
+
     local x, y = compute_position()
     if win and not win.destroyed then
-        -- Reposicionar por si el dock cambio de tamano/posicion
-        -- mientras el launcher estaba oculto.
         if x and y then win:move(x, y) end
         return win
     end
     local opts = {
         kind = "menu",
         title = "lane-launcher",
-        width  = W_LAUNCHER,
-        height = H_LAUNCHER,
+        width  = cur_w,
+        height = cur_h,
         disable_q_close = true,
-        -- Backing store Always: el servidor X conserva los pixeles
-        -- ocultos por la mascara. Sin esto, cada tick de la animacion
-        -- requiere redibujar todo el arbol de widgets (20+ iconos SVG
-        -- + textos Pango), que en Celeron 847 tarda 30-50ms por frame.
-        backing_store = 2,  -- 2 = Always
+        backing_store = 2,
         on_draw = function(cr, cw, ch)
             local bg  = T.bg_rgb
             local bcg = T.bg_card_rgb
@@ -171,24 +246,16 @@ local function ensure_window()
             if tab and tab.focus then tab.focus() end
         end,
         on_close = function()
-            -- Borrar el archivo de bloqueo SIEMPRE que la ventana
-            -- se cierre, sea por do_hide o por win:close() desde
-            -- el tab (por ejemplo al ejecutar una app). Sin esto,
-            -- el dock sigue creyendo que el launcher esta abierto
-            -- y no se vuelve a ocultar hasta el proximo toggle.
             os.remove(LOCK_FILE)
-            -- [SESSION] Mismo contrato por el canal nuevo.
             publish_open(false)
         end,
     }
     if x then opts.x = x; opts.y = y
     else opts.x = "cursor-screen"; opts.y = "cursor-screen" end
     win = Window.new(srv, opts)
-    -- win.x / win.y ya quedan seteados por Window.new. Los usamos
-    -- en do_toggle para detectar si el dock se movio.
     win_handle = xanim.attach {
         srv = srv, win = win,
-        w = W_LAUNCHER, h = H_LAUNCHER,
+        w = cur_w, h = cur_h,
         radius = RADIUS, ms = ANIM_MS,
     }
     return win
@@ -198,11 +265,6 @@ local function do_show()
     if launcher_is_open() then return end
     ensure_window()
 
-    -- Construir el tab SOLO la primera vez. En shows siguientes el
-    -- arbol ya esta montado y los pixeles del XCB surface siguen
-    -- intactos. NO redibujar: cada damage_all + draw paga 200ms
-    -- (20+ SVG + Pango), y es la causa del entrecortado en cada
-    -- show, no solo el primero.
     if not win.root then
         local launcher_mod = require("tab")
         tab = launcher_mod.new(srv, T)
@@ -210,8 +272,6 @@ local function do_show()
         tab.start()
         win:damage_all()
         win:draw()
-        -- Blit una sola vez para llenar el XCB surface.
-        local cairo = require("lib.cairo")
         if win.cr and win.image_surface then
             cairo.save(win.cr)
             cairo.set_operator(win.cr, cairo.OPERATOR.SOURCE)
@@ -227,7 +287,6 @@ local function do_show()
 
     local lf = io.open(LOCK_FILE, "w")
     if lf then lf:write("1\n"); lf:close() end
-    -- [SESSION] Publicar estado abierto con coords actuales.
     publish_open(true, win.x, win.y)
 
     win_handle:show()
@@ -235,19 +294,11 @@ local function do_show()
 end
 
 local function do_hide()
-    -- El archivo de bloqueo se borra primero, sin condiciones.
-    -- Si el tab cerro la ventana por su cuenta (por ejemplo al
-    -- ejecutar una app), esta es la unica via de notificar al
-    -- dock que puede volver a ocultarse.
     os.remove(LOCK_FILE)
-    -- [SESSION] Idem por el canal nuevo. Publicar antes del early
-    -- return para cubrir el caso "ventana ya destruida".
     publish_open(false)
 
     if not win_handle or not win_handle:visible() then return end
     if not win or win.destroyed then
-        -- El handle apunta a una ventana destruida. Solo hay que
-        -- marcar el target a 0; no hay pixeles que animar.
         win_handle:reset()
         return
     end
@@ -257,16 +308,12 @@ local function do_hide()
 end
 
 local function do_toggle()
-    -- Si el dock se movio desde el ultimo show (el usuario cambio
-    -- de monitor), el launcher puede estar mostrado en la posicion
-    -- vieja aunque win_handle:visible() diga true. En ese caso lo
-    -- cerramos primero y lo abrimos en la posicion nueva.
     if launcher_is_open() then
         local x, y = compute_position()
         if x and win and not win.destroyed then
             local moved = (win.x ~= x or win.y ~= y)
             if moved then
-                log.info("launcher", "dock movido, reposicionando")
+                log.info("launcher", "reposicionando")
                 do_hide()
                 local tm
                 tm = srv:add_timer(50, function()
@@ -282,8 +329,7 @@ local function do_toggle()
     end
 end
 
--- Hot reload de paleta: si la ventana esta abierta, cerrarla y
--- reabrirla con los colores nuevos. Si esta cerrada, no hacer nada.
+-- Hot reload de paleta.
 theme.watch(function()
     if not tab then return end
     log.info("launcher", "rebuild por cambio de paleta")
@@ -309,6 +355,26 @@ reload.install(srv, function()
     end
 end)
 
+-- Cambio de desktop.lua: destruir la ventana para que el proximo
+-- show la recree con nuevo size/anchor. Si estaba visible, hide
+-- primero para la animacion de salida.
+config.watch(srv, function(cfg)
+    log.info("launcher", "config cambio, descartando ventana")
+    if win and not win.destroyed then
+        do_hide()
+        local tm
+        tm = srv:add_timer(80, function()
+            tm:cancel()
+            if win and not win.destroyed then
+                win:close("config")
+                win = nil
+                win_handle = nil
+                tab = nil
+            end
+        end)
+    end
+end)
+
 srv:watch_trigger(TRIGGER, function(cmd)
     log.info("launcher", "trigger: %s", cmd)
     if cmd == "toggle" or cmd == "" then
@@ -326,35 +392,30 @@ srv:watch_trigger(TRIGGER, function(cmd)
 end)
 
 -- Seguimiento del dock mientras el launcher esta visible.
--- Si el dock se mueve de monitor (el usuario arrastra el mouse a la
--- otra pantalla), el launcher se reposiciona encima. Sin esto, el
--- launcher queda mostrandose en la posicion vieja.
---
--- Corre cada 250ms. Solo hace trabajo si el launcher esta visible.
+-- Solo si anchor == "dock" y follow_dock == true.
 local function watch_dock_position()
     if not win_handle or not win_handle:visible() then return end
     if not win or win.destroyed then return end
+    local cfg = config.get()
+    if cfg.launcher.anchor ~= "dock" then return end
+    if cfg.launcher.follow_dock == false then return end
     local x, y = compute_position()
     if not x or not y then return end
     if win.x ~= x or win.y ~= y then
         log.info("launcher", "siguiendo al dock: (%d,%d) -> (%d,%d)",
             win.x, win.y, x, y)
         win:move(x, y)
-        -- [SESSION] Refrescar coords publicadas.
         publish_open(true, x, y)
     end
 end
 
 srv:add_timer(250, watch_dock_position)
 
--- [SESSION] Estado inicial: scope "launcher" existe desde el
--- arranque, con open=false. Evita que el primer poll de la barra
--- reciba nil y tenga que tratar el caso especial.
+-- Scope "launcher" existe desde el arranque, con open=false.
 publish_open(false)
 
 log.info("launcher", "daemon listo. trigger: %s", TRIGGER)
 srv:run()
--- [SESSION] Despublicar y desregistrar.
 sess:clear("launcher")
 sess:close()
 log.info("launcher", "adios")
