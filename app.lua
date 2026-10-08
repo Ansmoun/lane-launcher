@@ -199,7 +199,22 @@ local function resolve_anchor(cfg)
         anchor = "monitor-center"
     end
 
-    local mon = resolve_monitor(cfg.launcher.monitor or "primary")
+    -- Resolución del monitor:
+    --   1. Si hay dock publicado, usar SU monitor (coherencia con
+    --      "el launcher vive donde vive la barra").
+    --   2. Si no, cfg.launcher.monitor o "cursor" como fallback.
+    local mon = nil
+    do
+        local g = read_dock_geo()
+        if g and g.monitor and g.monitor ~= "" then
+            for _, s in ipairs(screens.list()) do
+                if s.name == g.monitor then mon = s; break end
+            end
+        end
+    end
+    if not mon then
+        mon = resolve_monitor(cfg.launcher.monitor or "cursor")
+    end
     if not mon then return nil end
 
     if anchor == "monitor-center" then
@@ -215,6 +230,62 @@ local function resolve_anchor(cfg)
         local x = mcur.x + math.floor((mcur.w - cur_w) / 2)
         local y = cy - cur_h - gap
         if y < mcur.y then y = mcur.y + gap end
+        return x, y
+    elseif anchor == "monitor-bottom-right"
+        or anchor == "monitor-bottom-left"
+        or anchor == "monitor-top-right"
+        or anchor == "monitor-top-left" then
+        local margin = cfg.launcher.margin or 12
+        local x, y
+        if anchor:find("right") then
+            x = mon.x + mon.w - cur_w - margin
+        else
+            x = mon.x + margin
+        end
+        if anchor:find("bottom") then
+            y = mon.y + mon.h - cur_h - margin
+        else
+            y = mon.y + margin
+        end
+        return x, y
+    elseif anchor == "start" then
+        -- Anclaje al botón start de la barra. Requiere que la barra
+        -- haya publicado su posición en session.start.
+        local s = sess:get("start")
+        local g = read_dock_geo()
+        if not s or not s.x then
+            -- Sin start publicado: caer a "dock".
+            return resolve_anchor({ launcher = { anchor = "dock",
+                                                gap = gap } })
+        end
+        -- Determinar el monitor del dock (donde vive el start).
+        local mon_start = nil
+        if g and g.monitor and g.monitor ~= "" then
+            for _, sc in ipairs(screens.list()) do
+                if sc.name == g.monitor then mon_start = sc; break end
+            end
+        end
+        if not mon_start then
+            mon_start = resolve_monitor(cfg.launcher.monitor or "cursor")
+        end
+        -- Eje X: alineado al borde izquierdo del botón.
+        local x = s.x
+        -- Clamp para no salirse del monitor por la derecha.
+        if mon_start then
+            local max_x = mon_start.x + mon_start.w - cur_w - 12
+            if x > max_x then x = max_x end
+            if x < mon_start.x + 12 then x = mon_start.x + 12 end
+        end
+        -- Eje Y: depende del edge del dock.
+        local y
+        local edge = g and g.edge or "top"
+        if edge == "bottom" then
+            y = (g and g.y or 0) - cur_h - gap
+        else
+            -- top (default) o unknown: debajo del dock.
+            y = (g and (g.y + g.h) or 0) + gap
+        end
+        if y < 0 then y = 0 end
         return x, y
     elseif anchor == "free" then
         local pos = cfg.launcher.pos or { x = 0, y = 0 }
