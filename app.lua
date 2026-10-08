@@ -36,6 +36,11 @@ local srv = Server.new({ exit_on_empty = false })
 local mem = require("lib.mem")
 mem.attach(srv, "launcher")
 
+local anim    = require("lib.anim")
+
+-- Sistema de animación (necesario para las animaciones del tema).
+anim.init(srv, { fps = 30 })
+
 local sess = session.new(srv, "lane-launcher")
 
 local T = theme.load()
