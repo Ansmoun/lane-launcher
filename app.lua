@@ -18,6 +18,7 @@ local theme  = require("lib.theme")
 local cairo  = require("lib.cairo")
 local log    = require("lib.log")
 local xanim  = require("lib.xshape_anim")
+local session = require("lib.session")   -- [SESSION]
 
 local TRIGGER    = "/tmp/lane-launcher.cmd"
 local W_LAUNCHER = 640
@@ -26,6 +27,10 @@ local H_LAUNCHER = 460
 local srv = Server.new({ exit_on_empty = false })
 local mem = require("lib.mem")
 mem.attach(srv, "launcher")
+
+-- [SESSION] Bus de estado compartido con otros satelites LANE.
+-- Publica "launcher" (open + geometria); consume "dock".
+local sess = session.new(srv, "lane-launcher")
 
 local T = theme.load()
 log.info("launcher", "paleta: %s", T.path)
@@ -78,7 +83,18 @@ local function launcher_is_open()
     return win_handle:visible()
 end
 
-local function read_dock_geo()
+-- [SESSION] Lee geometria del dock. Preferencia: session (canal
+-- nuevo). Fallback: /tmp/lane-dock-geometry (retrocompat). El
+-- segundo solo se consulta si el primero devuelve nil.
+local function read_dock_geo_session()
+    local d = sess:get("dock")
+    if not d then return nil end
+    if d.present == false then return nil end
+    if not d.x or not d.y or not d.w or not d.h then return nil end
+    return { x = d.x, y = d.y, w = d.w, h = d.h }
+end
+
+local function read_dock_geo_file()
     local f = io.open(DOCK_GEO_FILE, "r")
     if not f then return nil end
     local line = f:read("*l")
@@ -86,16 +102,35 @@ local function read_dock_geo()
     if not line then return nil end
     local x, y, w, h = line:match("(%d+)%s+(%d+)%s+(%d+)%s+(%d+)")
     if not x then return nil end
-    return tonumber(x), tonumber(y), tonumber(w), tonumber(h)
+    return { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+end
+
+local function read_dock_geo()
+    return read_dock_geo_session() or read_dock_geo_file()
 end
 
 local function compute_position()
-    local dx, dy, dw, dh = read_dock_geo()
-    if not dx then return nil end
-    local x = dx + math.floor((dw - W_LAUNCHER) / 2)
-    local y = dy - H_LAUNCHER - GAP_FROM_DOCK
+    local g = read_dock_geo()
+    if not g then return nil end
+    local x = g.x + math.floor((g.w - W_LAUNCHER) / 2)
+    local y = g.y - H_LAUNCHER - GAP_FROM_DOCK
     if y < 0 then y = 0 end
     return x, y
+end
+
+-- [SESSION] Publica el estado de apertura. Llamado desde do_show,
+-- do_hide y on_close. Idempotente respecto al canal (escribir dos
+-- veces el mismo estado solo bump ea _gen una vez mas, y el poll
+-- de la barra colapsa multiples bumps en <200ms).
+local function publish_open(is_open, x, y)
+    local v = { open = is_open }
+    if is_open then
+        v.x = x or (win and win.x)
+        v.y = y or (win and win.y)
+        v.w = W_LAUNCHER
+        v.h = H_LAUNCHER
+    end
+    sess:set("launcher", v)
 end
 
 local function ensure_window()
@@ -142,6 +177,8 @@ local function ensure_window()
             -- el dock sigue creyendo que el launcher esta abierto
             -- y no se vuelve a ocultar hasta el proximo toggle.
             os.remove(LOCK_FILE)
+            -- [SESSION] Mismo contrato por el canal nuevo.
+            publish_open(false)
         end,
     }
     if x then opts.x = x; opts.y = y
@@ -190,6 +227,8 @@ local function do_show()
 
     local lf = io.open(LOCK_FILE, "w")
     if lf then lf:write("1\n"); lf:close() end
+    -- [SESSION] Publicar estado abierto con coords actuales.
+    publish_open(true, win.x, win.y)
 
     win_handle:show()
     log.info("launcher", "mostrado")
@@ -201,6 +240,10 @@ local function do_hide()
     -- ejecutar una app), esta es la unica via de notificar al
     -- dock que puede volver a ocultarse.
     os.remove(LOCK_FILE)
+    -- [SESSION] Idem por el canal nuevo. Publicar antes del early
+    -- return para cubrir el caso "ventana ya destruida".
+    publish_open(false)
+
     if not win_handle or not win_handle:visible() then return end
     if not win or win.destroyed then
         -- El handle apunta a una ventana destruida. Solo hay que
@@ -297,11 +340,21 @@ local function watch_dock_position()
         log.info("launcher", "siguiendo al dock: (%d,%d) -> (%d,%d)",
             win.x, win.y, x, y)
         win:move(x, y)
+        -- [SESSION] Refrescar coords publicadas.
+        publish_open(true, x, y)
     end
 end
 
 srv:add_timer(250, watch_dock_position)
 
+-- [SESSION] Estado inicial: scope "launcher" existe desde el
+-- arranque, con open=false. Evita que el primer poll de la barra
+-- reciba nil y tenga que tratar el caso especial.
+publish_open(false)
+
 log.info("launcher", "daemon listo. trigger: %s", TRIGGER)
 srv:run()
+-- [SESSION] Despublicar y desregistrar.
+sess:clear("launcher")
+sess:close()
 log.info("launcher", "adios")
