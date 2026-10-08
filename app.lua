@@ -399,6 +399,7 @@ local function watch_dock_position()
     local cfg = config.get()
     if cfg.launcher.anchor ~= "dock" then return end
     if cfg.launcher.follow_dock == false then return end
+    if cfg.coupling and cfg.coupling.dock_move_reanchors_launcher == false then return end
     local x, y = compute_position()
     if not x or not y then return end
     if win.x ~= x or win.y ~= y then
