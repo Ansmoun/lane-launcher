@@ -18,7 +18,7 @@ local theme   = require("lib.theme")
 local cairo   = require("lib.cairo")
 local log     = require("lib.log")
 local xanim   = require("lib.xshape_anim")
-local session = require("lib.session")
+local unix_socket = require("lib.unix_socket")
 local config  = require("lib.config")
 local screens = require("lib.screens")
 local xcb     = require("lib.xcb")
@@ -41,7 +41,18 @@ local anim    = require("lib.anim")
 -- Sistema de animación (necesario para las animaciones del tema).
 anim.init(srv, { fps = 30 })
 
-local sess = session.new(srv, "lane-launcher")
+-- Ruta del socket de la barra. La barra lo publica en
+-- $XDG_RUNTIME_DIR/lane-bar.sock.
+local BAR_SOCK = (os.getenv("XDG_RUNTIME_DIR") or "/tmp")
+                 .. "/lane-bar.sock"
+
+-- Consulta sincrónica al socket de la barra. Bloqueante, ~1ms.
+-- Devuelve el string de respuesta (una línea) o nil si la barra
+-- no está corriendo.
+local function bar_query(cmd)
+    local r, _ = unix_socket.client { path = BAR_SOCK, cmd = cmd }
+    return r
+end
 
 local T = theme.load()
 log.info("launcher", "paleta: %s", T.path)
@@ -69,7 +80,6 @@ do
         n_icons, os.time() - t0)
 end
 
-local DOCK_GEO_FILE = "/tmp/lane-dock-geometry"
 local LOCK_FILE     = "/tmp/lane-launcher-open"
 local RADIUS        = 14
 local ANIM_MS       = 260
@@ -128,32 +138,20 @@ local function resolve_monitor(name)
     end
 end
 
--- Lee geometria del dock. Session primero, archivo como fallback.
-local function read_dock_geo_session()
-    local d = sess:get("dock")
-    if not d then return nil end
-    if d.present == false then return nil end
-    if not d.x or not d.y or not d.w or not d.h then return nil end
-    return { x = d.x, y = d.y, w = d.w, h = d.h,
-             edge = d.edge, monitor = d.monitor }
-end
-
-local function read_dock_geo_file()
-    local f = io.open(DOCK_GEO_FILE, "r")
-    if not f then return nil end
-    local line = f:read("*l")
-    f:close()
-    if not line then return nil end
-    local x, y, w, h = line:match("(%d+)%s+(%d+)%s+(%d+)%s+(%d+)")
+-- Lee geometria del dock consultando el socket de la barra.
+-- El socket expone el comando dock-geo que devuelve:
+--   "x y w h edge monitor"
+-- Si la barra no está corriendo o no hay dock, devuelve nil.
+local function read_dock_geo()
+    local r = bar_query("dock-geo")
+    if not r or r == "" or r == "0 0 0 0 none none" then return nil end
+    local x, y, w, h, edge, monitor =
+        r:match("(%d+)%s+(%d+)%s+(%d+)%s+(%d+)%s+(%S+)%s+(%S+)")
     if not x then return nil end
     return { x = tonumber(x), y = tonumber(y),
-             w = tonumber(w), h = tonumber(h) }
+             w = tonumber(w), h = tonumber(h),
+             edge = edge, monitor = monitor }
 end
-
-local function read_dock_geo()
-    return read_dock_geo_session() or read_dock_geo_file()
-end
-
 -- Resuelve posicion segun cfg.launcher.anchor.
 --   dock           -> encima del dock (default)
 --   monitor-center -> centrado en monitor
@@ -249,9 +247,17 @@ local function resolve_anchor(cfg)
         end
         return x, y
     elseif anchor == "start" then
-        -- Anclaje al botón start de la barra. Requiere que la barra
-        -- haya publicado su posición en session.start.
-        local s = sess:get("start")
+        -- Anclaje al botón start. Consulta el socket de la barra
+        -- para obtener la posición absoluta del botón.
+        local s = nil
+        local raw = bar_query("start-pos")
+        if raw then
+            local sx, sy, sw, sh = raw:match("(%d+)%s+(%d+)%s+(%d+)%s+(%d+)")
+            if sx and tonumber(sw) > 0 then
+                s = { x = tonumber(sx), y = tonumber(sy),
+                      w = tonumber(sw), h = tonumber(sh) }
+            end
+        end
         local g = read_dock_geo()
         if not s or not s.x then
             -- Sin start publicado: caer a "dock".
@@ -298,17 +304,6 @@ local function compute_position()
     return resolve_anchor(config.get())
 end
 
--- Publica el estado de apertura. Idempotente respecto al canal.
-local function publish_open(is_open, x, y)
-    local v = { open = is_open }
-    if is_open then
-        v.x = x or (win and win.x)
-        v.y = y or (win and win.y)
-        v.w = cur_w
-        v.h = cur_h
-    end
-    sess:set("launcher", v)
-end
 
 local function ensure_window()
     local cfg = config.get()
@@ -348,7 +343,6 @@ local function ensure_window()
         end,
         on_close = function()
             os.remove(LOCK_FILE)
-            publish_open(false)
         end,
     }
     if x then opts.x = x; opts.y = y
@@ -388,7 +382,6 @@ local function do_show()
 
     local lf = io.open(LOCK_FILE, "w")
     if lf then lf:write("1\n"); lf:close() end
-    publish_open(true, win.x, win.y)
 
     win_handle:show()
     log.info("launcher", "mostrado")
@@ -396,7 +389,6 @@ end
 
 local function do_hide()
     os.remove(LOCK_FILE)
-    publish_open(false)
 
     if not win_handle or not win_handle:visible() then return end
     if not win or win.destroyed then
@@ -492,32 +484,7 @@ srv:watch_trigger(TRIGGER, function(cmd)
     end
 end)
 
--- Seguimiento del dock mientras el launcher esta visible.
--- Solo si anchor == "dock" y follow_dock == true.
-local function watch_dock_position()
-    if not win_handle or not win_handle:visible() then return end
-    if not win or win.destroyed then return end
-    local cfg = config.get()
-    if cfg.launcher.anchor ~= "dock" then return end
-    if cfg.launcher.follow_dock == false then return end
-    if cfg.coupling and cfg.coupling.dock_move_reanchors_launcher == false then return end
-    local x, y = compute_position()
-    if not x or not y then return end
-    if win.x ~= x or win.y ~= y then
-        log.info("launcher", "siguiendo al dock: (%d,%d) -> (%d,%d)",
-            win.x, win.y, x, y)
-        win:move(x, y)
-        publish_open(true, x, y)
-    end
-end
-
-srv:add_timer(250, watch_dock_position)
-
--- Scope "launcher" existe desde el arranque, con open=false.
-publish_open(false)
 
 log.info("launcher", "daemon listo. trigger: %s", TRIGGER)
 srv:run()
-sess:clear("launcher")
-sess:close()
 log.info("launcher", "adios")
