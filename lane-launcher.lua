@@ -87,7 +87,7 @@ do
         n_icons, os.time() - t0)
 end
 
-local RADIUS        = 14
+local RADIUS        = 6
 local ANIM_MS       = 260
 
 local win = nil
@@ -284,9 +284,11 @@ local function resolve_anchor(cfg)
         local x = s.x
         -- Clamp para no salirse del monitor por la derecha.
         if mon_start then
-            local max_x = mon_start.x + mon_start.w - cur_w - 12
+            -- Solo acotar por la derecha para no salir del monitor.
+            -- Por la izquierda permitimos x = borde del monitor.
+            local max_x = mon_start.x + mon_start.w - cur_w - 2
             if x > max_x then x = max_x end
-            if x < mon_start.x + 12 then x = mon_start.x + 12 end
+            if x < mon_start.x then x = mon_start.x end
         end
         -- Eje Y: depende del edge del dock.
         local y
@@ -338,10 +340,10 @@ local function ensure_window()
                 return
             end
             cairo.set_rgb(cr, bg[1], bg[2], bg[3])
-            cairo.rounded_rect(cr, 0, 0, cw, ch, 14)
+            cairo.rounded_rect(cr, 0, 0, cw, ch, RADIUS)
             cairo.fill(cr)
             cairo.set_rgb(cr, bcg[1], bcg[2], bcg[3])
-            cairo.rounded_rect(cr, 2, 2, cw - 4, ch - 4, 12)
+            cairo.rounded_rect(cr, 2, 2, cw - 4, ch - 4, RADIUS - 2)
             cairo.fill(cr)
         end,
         on_focus_in = function()
@@ -356,7 +358,9 @@ local function ensure_window()
     win_handle = xanim.attach {
         srv = srv, win = win,
         w = cur_w, h = cur_h,
-        radius = RADIUS, ms = ANIM_MS,
+        -- radius = 0: revelado rectangular, sin esquinas redondeadas.
+        -- La animación de cortina del XShape se mantiene.
+        radius = 0, ms = ANIM_MS,
     }
     return win
 end
