@@ -1,13 +1,17 @@
 -- Launcher de aplicaciones: daemon con trigger file.
 -- Uso:
---   echo toggle > /tmp/lane-launcher.cmd
---   echo show   > /tmp/lane-launcher.cmd
---   echo hide   > /tmp/lane-launcher.cmd
---   echo quit   > /tmp/lane-launcher.cmd
+--   /opt/lane-launcher/bin/lane-launcher toggle
+--   /opt/lane-launcher/bin/lane-launcher show
+--   /opt/lane-launcher/bin/lane-launcher hide
+--   /opt/lane-launcher/bin/lane-launcher quit
+--
+-- El daemon expone un socket Unix ($XDG_RUNTIME_DIR/lane-launcher.sock)
+-- que recibe los comandos. El binario CLI se encarga de arrancar el
+-- daemon si no está corriendo.
 --
 -- Atajo sugerido (sxhkdrc):
 --   super + d
---       echo toggle > /tmp/lane-launcher.cmd
+--       /opt/lane-launcher/bin/lane-launcher toggle
 --
 -- Cada show crea un tab nuevo (estado limpio). Cada hide lo destruye.
 -- El proceso queda vivo entre shows.
@@ -25,7 +29,10 @@ local xcb     = require("lib.xcb")
 local ffi     = require("ffi")
 ffi.cdef[[int usleep(unsigned int usec);]]
 
-local TRIGGER = "/tmp/lane-launcher.cmd"
+-- Socket Unix para recibir comandos de otros procesos
+-- (sxhkd, otras apps). Sin trigger files, sin polling.
+local SOCK_PATH = (os.getenv("XDG_RUNTIME_DIR") or "/tmp")
+                  .. "/lane-launcher.sock"
 
 -- Defaults. Se reasignan desde config.launcher.size en ensure_window.
 local W_LAUNCHER = 640
@@ -80,7 +87,6 @@ do
         n_icons, os.time() - t0)
 end
 
-local LOCK_FILE     = "/tmp/lane-launcher-open"
 local RADIUS        = 14
 local ANIM_MS       = 260
 
@@ -342,7 +348,6 @@ local function ensure_window()
             if tab and tab.focus then tab.focus() end
         end,
         on_close = function()
-            os.remove(LOCK_FILE)
         end,
     }
     if x then opts.x = x; opts.y = y
@@ -380,16 +385,11 @@ local function do_show()
     win:set_input_focus()
     if tab and tab.focus then tab.focus() end
 
-    local lf = io.open(LOCK_FILE, "w")
-    if lf then lf:write("1\n"); lf:close() end
-
     win_handle:show()
     log.info("launcher", "mostrado")
 end
 
 local function do_hide()
-    os.remove(LOCK_FILE)
-
     if not win_handle or not win_handle:visible() then return end
     if not win or win.destroyed then
         win_handle:reset()
@@ -468,23 +468,34 @@ config.watch(srv, function(cfg)
     end
 end)
 
-srv:watch_trigger(TRIGGER, function(cmd)
-    log.info("launcher", "trigger: %s", cmd)
-    if cmd == "toggle" or cmd == "" then
-        do_toggle()
-    elseif cmd == "show" then
-        do_show()
-    elseif cmd == "hide" then
-        do_hide()
-    elseif cmd == "quit" then
-        do_hide()
-        srv:stop()
-    else
-        log.warn("launcher", "comando desconocido: %s", cmd)
-    end
-end)
+-- Socket server: recibe comandos del cliente CLI / de sxhkd.
+-- Comandos: toggle | show | hide | ping | quit.
+local _sock = unix_socket.server {
+    srv  = srv,
+    path = SOCK_PATH,
+    handler = function(cmd, args)
+        log.info("launcher", "socket cmd: %s", cmd)
+        if cmd == "toggle" or cmd == "" then
+            do_toggle()
+            return "ok"
+        elseif cmd == "show" then
+            do_show()
+            return "ok"
+        elseif cmd == "hide" then
+            do_hide()
+            return "ok"
+        elseif cmd == "ping" then
+            return "pong"
+        elseif cmd == "quit" then
+            do_hide()
+            srv:stop()
+            return "bye"
+        end
+        return nil, "unknown: " .. tostring(cmd)
+    end,
+}
 
 
-log.info("launcher", "daemon listo. trigger: %s", TRIGGER)
+log.info("launcher", "daemon listo. socket: %s", SOCK_PATH)
 srv:run()
 log.info("launcher", "adios")
