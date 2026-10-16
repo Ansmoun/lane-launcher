@@ -39,4 +39,22 @@ if ./run -e 'require("lib.app"); require("tab"); print("requires OK")' 2>&1; the
 else
     echo "    FALLO" >&2; exit 1
 fi
+# Instalar el .desktop en ~/.local/share/applications/ del usuario real.
+# El .desktop vive en assets/ del repo y apunta a /opt/<app>/run.
+# Sin esto, la entrada del menú de aplicaciones queda sin o con la ruta
+# equivocada.
+APP_NAME="lane-launcher"
+DESKTOP_SRC="$DST/assets/$APP_NAME.desktop"
+DESKTOP_DIR="$REAL_HOME/.local/share/applications"
+if [ -f "$DESKTOP_SRC" ]; then
+    mkdir -p "$DESKTOP_DIR"
+    cp "$DESKTOP_SRC" "$DESKTOP_DIR/$APP_NAME.desktop"
+    chown "$(id -u "${SUDO_USER:-$USER}"):$(id -g "${SUDO_USER:-$USER}" 2>/dev/null || id -g)" \
+        "$DESKTOP_DIR/$APP_NAME.desktop" 2>/dev/null || true
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
+    fi
+    echo "==> .desktop instalado en $DESKTOP_DIR/$APP_NAME.desktop"
+fi
+
 echo "==> Instalación completa. lane-launcher en $DST"

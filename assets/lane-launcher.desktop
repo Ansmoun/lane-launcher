@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Lanzador
+GenericName=Lanzador de aplicaciones
+Comment=Menú de aplicaciones del escritorio
+Exec=/opt/lane-launcher/run lane-launcher.lua
+Icon=/opt/lanetk/icons-png/48/tab-search.png
+Terminal=false
+Categories=Utility;
+Keywords=launcher;lanzador;menu;apps;
+StartupNotify=true
