@@ -29,11 +29,6 @@ local xcb     = require("lib.xcb")
 local ffi     = require("ffi")
 ffi.cdef[[int usleep(unsigned int usec);]]
 
--- Socket Unix para recibir comandos de otros procesos
--- (sxhkd, otras apps). Sin trigger files, sin polling.
-local SOCK_PATH = (os.getenv("XDG_RUNTIME_DIR") or "/tmp")
-                  .. "/lane-launcher.sock"
-
 -- Defaults. Se reasignan desde config.launcher.size en ensure_window.
 local W_LAUNCHER = 640
 local H_LAUNCHER = 460
@@ -393,15 +388,32 @@ local function do_show()
     log.info("launcher", "mostrado")
 end
 
-local function do_hide()
-    if not win_handle or not win_handle:visible() then return end
+local function do_hide(keep_alive)
+    if not win_handle or not win_handle:visible() then
+        -- Sin ventana visible: si no es keep_alive, también
+        -- salir (por si el caller pidió toggle sobre un estado
+        -- inconsistente).
+        if not keep_alive then
+            log.info("launcher", "ocultando (sin ventana), shutdown")
+            srv:stop()
+        end
+        return
+    end
     if not win or win.destroyed then
         win_handle:reset()
+        if not keep_alive then
+            log.info("launcher", "ocultando (win destroyed), shutdown")
+            srv:stop()
+        end
         return
     end
     log.info("launcher", "ocultando")
     pcall(function() win:restore_input_focus() end)
     win_handle:hide()
+    if not keep_alive then
+        log.info("launcher", "menu cerrado, shutdown")
+        srv:stop()
+    end
 end
 
 local function do_toggle()
@@ -430,7 +442,7 @@ end
 theme.watch(function()
     if not tab then return end
     log.info("launcher", "rebuild por cambio de paleta")
-    do_hide()
+    do_hide(true)
     local tm
     tm = srv:add_timer(80, function()
         tm:cancel()
@@ -443,7 +455,7 @@ reload.install(srv, function()
     log.info("launcher", "SIGUSR1: rebuild cross-process")
     theme.reload_in_place(T)
     if tab then
-        do_hide()
+        do_hide(true)
         local tm
         tm = srv:add_timer(80, function()
             tm:cancel()
@@ -458,7 +470,7 @@ end)
 config.watch(srv, function(cfg)
     log.info("launcher", "config cambio, descartando ventana")
     if win and not win.destroyed then
-        do_hide()
+        do_hide(true)
         local tm
         tm = srv:add_timer(80, function()
             tm:cancel()
@@ -472,34 +484,21 @@ config.watch(srv, function(cfg)
     end
 end)
 
--- Socket server: recibe comandos del cliente CLI / de sxhkd.
--- Comandos: toggle | show | hide | ping | quit.
-local _sock = unix_socket.server {
-    srv  = srv,
-    path = SOCK_PATH,
-    handler = function(cmd, args)
-        log.info("launcher", "socket cmd: %s", cmd)
-        if cmd == "toggle" or cmd == "" then
-            do_toggle()
-            return "ok"
-        elseif cmd == "show" then
-            do_show()
-            return "ok"
-        elseif cmd == "hide" then
-            do_hide()
-            return "ok"
-        elseif cmd == "ping" then
-            return "pong"
-        elseif cmd == "quit" then
-            do_hide()
-            srv:stop()
-            return "bye"
-        end
-        return nil, "unknown: " .. tostring(cmd)
-    end,
-}
+-- Toggle por SIGUSR2 (lane-events). El socket propio del launcher
+-- queda eliminado: toda la comunicación pasa por lane-events.sock.
+local signal = require("lib.signal")
+signal.watch(srv, signal.SIGUSR2, function()
+    log.info("launcher", "SIGUSR2: toggle")
+    do_toggle()
+end)
 
+log.info("launcher", "listo. SIGUSR2 para toggle. arg[1]=%s",
+    tostring(arg and arg[1]))
 
-log.info("launcher", "daemon listo. socket: %s", SOCK_PATH)
+if arg and arg[1] == "--toggle-on-start" then
+    log.info("launcher", "--toggle-on-start: abriendo")
+    srv:add_timeout(50, function() do_toggle() end)
+end
+
 srv:run()
 log.info("launcher", "adios")
