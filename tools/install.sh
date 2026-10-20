@@ -9,11 +9,17 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-if [ -n "${SUDO_USER:-}" ]; then
-    REAL_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
-else
-    REAL_HOME="$HOME"
-fi
+echo "==> lane-launcher fue MOVIDO a lane-bar."
+echo "    El launcher ahora vive embebido en el daemon de lane-bar,"
+echo "    con cero spawn en cada toggle. Repo archivado."
+echo
+echo "    Instalar lane-bar:"
+echo "      cd ~/proyectos/lane-bar && sudo tools/install.sh -y"
+echo
+echo "    Atajo (sxhkdrc):"
+echo "      super + d"
+echo "          /opt/lane-bar/bin/lane-bar toggle-launcher"
+exit 1
 SRC="${REAL_HOME}/proyectos/lane-launcher"
 DST="/opt/lane-launcher"
 if [ "$(id -u)" -ne 0 ]; then echo "necesita root"; exit 1; fi
