@@ -16,16 +16,41 @@
 -- Cada show crea un tab nuevo (estado limpio). Cada hide lo destruye.
 -- El proceso queda vivo entre shows.
 
+-- INSTRUMENTACIÓN TEMPORAL
+local _ffi_t = require("ffi")
+if not pcall(function() return _ffi_t.C.clock_gettime end) then
+    _ffi_t.cdef[[
+        struct lanetk_ts { long tv_sec; long tv_nsec; };
+        int clock_gettime(int clk_id, struct lanetk_ts *tp);
+    ]]
+end
+local function _wall_ms()
+    local ts = _ffi_t.new("struct lanetk_ts")
+    _ffi_t.C.clock_gettime(1, ts)
+    return tonumber(ts.tv_sec)*1000 + tonumber(ts.tv_nsec)/1e6
+end
+local _t0 = _wall_ms()
+local function _mark(label)
+    require("lib.log").info("TIMING", "+%.1fms  %s", _wall_ms() - _t0, label)
+end
+_mark("script start")
+
 local Server  = require("lib.server")
 local Window  = require("lib.window")
 local theme   = require("lib.theme")
 local cairo   = require("lib.cairo")
+_mark("cairo")
 local log     = require("lib.log")
 local xanim   = require("lib.xshape_anim")
+_mark("xshape_anim")
 local unix_socket = require("lib.unix_socket")
+_mark("unix_socket")
 local config  = require("lib.config")
+_mark("config")
 local screens = require("lib.screens")
+_mark("screens")
 local xcb     = require("lib.xcb")
+_mark("xcb")
 local ffi     = require("ffi")
 ffi.cdef[[int usleep(unsigned int usec);]]
 
@@ -56,32 +81,19 @@ local function bar_query(cmd)
     return r
 end
 
+_mark("pre theme.load")
 local T = theme.load()
+_mark("post theme.load")
 log.info("launcher", "paleta: %s", T.path)
 
--- Prewarm: hacer scan de apps y resolver los iconos del top 20 del
--- historial ANTES de srv:run(). Sin esto, el primer super+d paga el
--- costo entero (scan + primera construccion del indice de iconos,
--- que hace find sobre /usr/share/icons) y el usuario ve el fondo
--- sin iconos durante medio segundo.
-do
-    local D = require("lib.data.launcher")
-    local t0 = os.time()
-    log.info("launcher", "prewarm: scan...")
-    local n = D.scan()
-    log.info("launcher", "prewarm: scan OK (%d apps)", n or 0)
-    local hist = D.history_top(20)
-    local n_icons = 0
-    for _, e in ipairs(hist) do
-        if e.icon and e.icon ~= "" then
-            D.find_icon(e.icon)
-            n_icons = n_icons + 1
-        end
-    end
-    log.info("launcher", "prewarm done: %d iconos en %ds",
-        n_icons, os.time() - t0)
-end
+-- Sin prewarm. tab.lua hace scan lazy via D.all_entries() la
+-- primera vez que se construye la UI. El prewarm duplicaba el
+-- scan (3 ls -1 extra) y no aportaba nada porque --toggle-on-start
+-- llega al mismo do_show() que sin prewarm. Si el usuario quiere
+-- warm-up, que quede en el tab.lua. Prewarm eliminado por strace:
+-- 6 ls -1 por boot, ahora 3.
 
+_mark("post prewarm/config")
 local RADIUS        = 6
 local ANIM_MS       = 260
 
@@ -326,6 +338,11 @@ local function ensure_window()
         height = cur_h,
         disable_q_close = true,
         backing_store = 2,
+        -- Mascara vacía ANTES del map. Sin esto, X mapea la
+        -- ventana con su tamaño completo, se ve el contenido por
+        -- 1-2 frames, y recién cuando xanim.reset() aplica la
+        -- shape vacía arranca el reveal. Flash visible.
+        initial_mask_hidden = true,
         on_draw = function(cr, cw, ch)
             local bg  = T.bg_rgb
             local bcg = T.bg_card_rgb
@@ -362,7 +379,9 @@ end
 
 local function do_show()
     if launcher_is_open() then return end
+    _mark("do_show start")
     ensure_window()
+    _mark("ensure_window done")
 
     if not win.root then
         local launcher_mod = require("tab")
@@ -383,8 +402,10 @@ local function do_show()
 
     win:set_input_focus()
     if tab and tab.focus then tab.focus() end
+    _mark("tab built+drawn")
 
     win_handle:show()
+    _mark("win:show() called (animación 260ms)")
     log.info("launcher", "mostrado")
 end
 
@@ -409,11 +430,15 @@ local function do_hide(keep_alive)
     end
     log.info("launcher", "ocultando")
     pcall(function() win:restore_input_focus() end)
-    win_handle:hide()
-    if not keep_alive then
-        log.info("launcher", "menu cerrado, shutdown")
-        srv:stop()
-    end
+    -- hide() async: el callback corre al aplicar el último frame.
+    -- srv:stop() va dentro, si no matamos la animación a medio
+    -- camino y el usuario ve el menú congelado por un frame.
+    win_handle:hide(function()
+        if not keep_alive then
+            log.info("launcher", "menu cerrado, shutdown")
+            srv:stop()
+        end
+    end)
 end
 
 local function do_toggle()
@@ -492,12 +517,20 @@ signal.watch(srv, signal.SIGUSR2, function()
     do_toggle()
 end)
 
+_mark("pre srv:run")
 log.info("launcher", "listo. SIGUSR2 para toggle. arg[1]=%s",
     tostring(arg and arg[1]))
 
 if arg and arg[1] == "--toggle-on-start" then
     log.info("launcher", "--toggle-on-start: abriendo")
-    srv:add_timeout(50, function() do_toggle() end)
+    -- 1ms: el callback corre en el próximo tick del loop, sin
+    -- delay artificial. Antes era 50ms para cubrir la race del
+    -- signalfd (SIGUSR2 antes del bloqueo), pero ahora el caller
+    -- usa --toggle-on-start y no hay señal involucrada.
+    srv:add_timeout(1, function()
+        _mark("do_toggle start")
+        do_toggle()
+    end)
 end
 
 srv:run()

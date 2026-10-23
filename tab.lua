@@ -28,21 +28,27 @@ local M = {}
 -- Encuentra la raíz de LANE (donde vive icons-src/). Orden:
 --   $LANE_ROOT  ->  /opt/lane  ->  ~/proyectos/lane
 local function resolve_lane_root()
+    local ffi = require("ffi")
+    pcall(ffi.cdef, [[
+        typedef struct lanetk_dir DIR;
+        DIR *opendir(const char *name);
+        int closedir(DIR *dirp);
+    ]])
+    local function dir_exists(p)
+        if not p or p == "" then return false end
+        local d = ffi.C.opendir(p)
+        if d == nil then return false end
+        ffi.C.closedir(d)
+        return true
+    end
+
     local env = os.getenv("LANE_ROOT")
-    if env and env ~= "" then
-        local h = io.popen("test -d '" .. env .. "/icons-src' && echo yes")
-        if h then
-            local ok = h:read("*l"); h:close()
-            if ok == "yes" then return env end
-        end
+    if env and env ~= "" and dir_exists(env .. "/icons-src") then
+        return env
     end
     local home = os.getenv("HOME") or ""
     for _, p in ipairs({ "/opt/lane", home .. "/proyectos/lane" }) do
-        local h = io.popen("test -d '" .. p .. "/icons-src' && echo yes")
-        if h then
-            local ok = h:read("*l"); h:close()
-            if ok == "yes" then return p end
-        end
+        if dir_exists(p .. "/icons-src") then return p end
     end
     return nil
 end
@@ -67,7 +73,9 @@ function M.new(srv, palette)
     }
 
     -- ─── Datos iniciales ─────────────────────────────────────────
-    D.scan()
+    -- D.all_entries() internamente hace ensure_cache() que dispara
+    -- M.scan() si no hay cache. NO llamar D.scan() explícito acá:
+    -- duplicaba el scan (3 ls -1 extra en cada boot).
     local all  = D.all_entries()
     local hist = D.history_top(20)
     st.groups = Cat.group(all, hist)
