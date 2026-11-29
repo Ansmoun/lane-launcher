@@ -1,47 +1,36 @@
-# lane-launcher
+# lane-launcher (ARCHIVADO)
 
-Lanzador de aplicaciones para [LaneTK](https://github.com/Ansmoun/lanetk).
-Forma parte del ecosistema del entorno [Lane](https://github.com/Ansmoun/lane)
-pero es autónomo.
-
-Es un daemon con trigger file. Se arranca una sola vez y permanece vivo.
-El atajo de teclado escribe al trigger para mostrarlo u ocultarlo.
-
-## Requisitos
-
-- LuaJIT
-- LaneTK en `/opt/lanetk` o clonado en `~/proyectos/lanetk`
-- Servidor X
-- `fd` (opcional, para búsqueda)
-- Un gestor de ventanas o un compositor
+> **Este proyecto fue movido a [lane-bar](https://github.com/Ansmoun/lane-bar).**
+>
+> El launcher ahora vive embebido en el daemon de la barra: se abre y
+> se cierra por socket, con cero spawn en cada toggle. No instalar
+> este repo.
 
 ## Instalación
 
+Instalar lane-bar:
+
 ```sh
-git clone https://github.com/Ansmoun/lane-launcher.git
-cd lane-launcher
+git clone https://github.com/Ansmoun/lane-bar.git
+cd lane-bar
 sudo tools/install.sh
 ```
 
-## Uso
+## Atajo
 
-Arrancar el daemon:
+En `sxhkdrc`:
 
-```sh
-/opt/lane-launcher/run /opt/lane-launcher/lane-launcher.lua
+```
+super + d
+    /opt/lane-bar/bin/lane-bar toggle-launcher
 ```
 
-Desde un atajo de teclado, usar el wrapper que lo arranca si no está vivo:
+## Historia
 
-```sh
-/opt/lane-launcher/tools/lane-trigger.sh launcher /tmp/lane-launcher.cmd
-```
-
-O directamente, si el daemon ya está arrancado:
-
-```sh
-echo toggle > /tmp/lane-launcher.cmd
-```
+El launcher fue un daemon autónomo con trigger file
+(`/tmp/lane-launcher.cmd`). Con la fusión en lane-bar, el toggle dejó
+de pagar un spawn por invocación y el binario interactivo
+(`tools/lane-trigger.sh`) quedó obsoleto.
 
 ## Licencia
 
